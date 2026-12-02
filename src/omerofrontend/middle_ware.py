@@ -2,6 +2,8 @@ import traceback
 import datetime
 import time
 import functools
+import uuid
+from time import perf_counter
 from typing import Optional, Callable, List
 from threading import Lock
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -16,6 +18,7 @@ from omerofrontend.server_event_manager import ServerEventManager
 from omerofrontend.exceptions import ImageNotSupported, DuplicateFileExists, GeneralError, OmeroConnectionError, OutOfDiskError
 from common.omero_connection import OmeroConnection
 from omerofrontend import database
+from omerofrontend.upload_timing import upload_attempt, stage, elapsed
 
 DoneCallback = Optional[Callable[[List[int],bool], None]]
 
@@ -41,6 +44,7 @@ class MiddleWare:
 
         conn: OmeroConnection = OmeroConnection(hostname=conf.OMERO_HOST, port=conf.OMERO_PORT, token=token)
         
+        attempt_id = uuid.uuid4().hex
         #TODO: error handling in this function
         with self._store_tmp_file_mutex:
             try:
@@ -48,7 +52,8 @@ class MiddleWare:
                     ServerEventManager.send_staging_event(f.filename)
                 logger.debug("in import files...")
                 logger.debug("storing tempfile...")
-                fileData = self._store_and_handle_temp_files(files, username)
+                with upload_attempt(attempt_id), stage("staging"):
+                    fileData = self._store_and_handle_temp_files(files, username)
                 logger.debug("done")
             except OutOfDiskError as ode:
                 logger.error(f"Out of disk error while storing temp file {files[0].filename}: {str(ode)}")
@@ -58,7 +63,8 @@ class MiddleWare:
                 return (False, "Out of disk error while storing temp file")
             
         self._done_cb = done_callback
-        future = self._executor.submit(self._handle_image_imports, fileData, tags, username, groupname, conn)
+        submitted_at = perf_counter()
+        future = self._executor.submit(self._timed_handle_image_imports, attempt_id, submitted_at, fileData, tags, username, groupname, conn)
         self._safe_add_future_filedata_context(future, fileData)
         future.add_done_callback(self._future_complete_callback)
         logger.debug("Future added to executor")
@@ -146,6 +152,12 @@ class MiddleWare:
             self._remove_temp_files(filedata) if filedata else None
     
     
+    def _timed_handle_image_imports(self, attempt_id, submitted_at, fileData, tags, username, groupname, conn):
+        with upload_attempt(attempt_id):
+            elapsed("queue_wait", submitted_at)
+            with stage("worker_total"):
+                return self._handle_image_imports(fileData, tags, username, groupname, conn)
+
     def _handle_image_imports(self, fileData: FileData, tags: dict, username: str, groupname: str, conn: OmeroConnection):
         import_time_start = time.time()
         ServerEventManager.send_started_event(fileData.getMainFileName())
