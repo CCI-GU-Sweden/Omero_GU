@@ -10,6 +10,7 @@ from common.file_data import FileData
 from omerofrontend.exceptions import DuplicateFileExists
 from omerofrontend.file_uploader import RetryCallback, ProgressCallback, ImportStartedCallback, FileUploader
 from common.omero_getter_ctx import OmeroGetterCtx
+from omerofrontend.upload_timing import stage
 
 class FileImporter:
 
@@ -19,7 +20,8 @@ class FileImporter:
     
     def import_image_data(self, fileData: FileData, batchtags: dict[str,str], progress_cb: ProgressCallback, retry_cb: RetryCallback, import_cb: ImportStartedCallback, conn: OmeroConnection) -> tuple[list[str], list[int], str]:
         filename = fileData.getMainFileName()
-        file_path, metadict = image_funcs.file_format_splitter(fileData) #file_path is a list of str
+        with stage("format_metadata_conversion"):
+            file_path, metadict = image_funcs.file_format_splitter(fileData) #file_path is a list of str
 
         fileData.addTempFilePaths(file_path)
 
@@ -27,7 +29,8 @@ class FileImporter:
         scopes = self._get_scopes_metadata(metadict)
         self._set_folder_and_converted_name(fileData, metadict, file_path)
         date_str = metadict.get('Acquisition date', datetime.datetime.now().strftime(conf.DATE_TIME_FMT)) 
-        dataset_id, proj_id = self._check_create_project_and_dataset_(scopes[0], date_str, conn)
+        with stage("project_dataset"):
+            dataset_id, proj_id = self._check_create_project_and_dataset_(scopes[0], date_str, conn)
 
         fu = FileUploader(conn)
         omero_path_last = ""
@@ -35,7 +38,9 @@ class FileImporter:
         for path in file_path:
             #fileData.setUploadFilePaths([path])
             fileData.setConvertedFileName(os.path.basename(path))
-            if self._check_duplicate_file_rename_if_needed(fileData, dataset_id, metadict, conn):
+            with stage("duplicate_check"):
+                duplicate = self._check_duplicate_file_rename_if_needed(fileData, dataset_id, metadict, conn)
+            if duplicate:
                 continue
             
             image_ids, omero_path = fu.upload_files(fileData, metadict, batchtags, dataset_id, proj_id, progress_cb, retry_cb, import_cb)

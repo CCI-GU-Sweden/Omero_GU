@@ -23,6 +23,7 @@ from omerofrontend.exceptions import (
 )
 from common import logger
 from common.omero_getter_ctx import OmeroGetterCtx
+from omerofrontend.upload_timing import stage
 
 ProgressCallback = Optional[
     Callable[[int], None]
@@ -54,7 +55,8 @@ class FileUploader:
         """Upload files to OMERO from local filesystem."""
         with self._mtx:
             # TODO: errorhandling in this function is not very good, should be improved
-            mrepo = self._get_managed_repo()
+            with stage("managed_repository"):
+                mrepo = self._get_managed_repo()
             if not mrepo:
                 logger.error(
                     f"Unable to get managed repo, {filedata.getMainFileName()}"
@@ -65,11 +67,13 @@ class FileUploader:
 
             fileset = self._create_fileset(filedata)
 
-            annotations = self._create_annotation_objects(meta_dict, tags)
+            with stage("annotations_total"):
+                annotations = self._create_annotation_objects(meta_dict, tags)
             description = meta_dict.get("Description", "N/A")
             settings = self._create_settings(dataset_id, description, annotations)
             try:
-                proc = mrepo.importFileset(fileset, settings)
+                with stage("import_fileset"):
+                    proc = mrepo.importFileset(fileset, settings)
             except Exception as ie:
                 logger.error(
                     f"Import exception: {str(ie)}, traceback: {traceback.format_exc()}"
@@ -89,10 +93,12 @@ class FileUploader:
             response = None
             #            while not done:
             try:
-                hashes = self._upload_and_calculate_hash(proc, filedata, progress_cb)
+                with stage("omero_transfer_hash"):
+                    hashes = self._upload_and_calculate_hash(proc, filedata, progress_cb)
                 if import_cb:
                     import_cb()
-                response = self._assert_import(proc, hashes)
+                with stage("verify_and_server_import"):
+                    response = self._assert_import(proc, hashes)
                 # done = True
             except AssertImportError as aie:
                 logger.error(f"Import assertion error: {str(aie)}")
@@ -178,8 +184,9 @@ class FileUploader:
                 ca.setTextValue(rstring(v))
                 result_list.append(ca)
                 continue
-            with OmeroGetterCtx(self._oConn) as ogc:
-                map_ann = ogc.get_map_annotation(k, v)
+            with stage("map_annotation_lookup"):
+                with OmeroGetterCtx(self._oConn) as ogc:
+                    map_ann = ogc.get_map_annotation(k, v)
             if map_ann is not None:
                 id = map_ann.getId()
                 logger.debug(f"Using existing map annotation for {k}: {id}")
@@ -215,7 +222,9 @@ class FileUploader:
                     tagvalue = (
                         str(tagvalue) + "X"
                     )  # Append 'x' to the lens magnification value
-                if ta := ogc.get_tag_annotation_id(tagvalue):
+                with stage("tag_annotation_lookup"):
+                    ta = ogc.get_tag_annotation_id(tagvalue)
+                if ta:
                     ti = omero.model.TagAnnotationI(ta)  # type: ignore
                 else:
                     ti = omero.model.TagAnnotationI()  # type: ignore
