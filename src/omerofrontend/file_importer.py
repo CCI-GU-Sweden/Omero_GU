@@ -76,7 +76,7 @@ class FileImporter:
         
     def _set_folder_and_converted_name(self, fileData: FileData, metadict: dict[str,str], file_path: list[str]):
         first_path = file_path[0]
-        folder = os.path.basename(os.path.dirname(first_path)) or ''
+        folder = fileData.upload_folder or os.path.basename(os.path.dirname(first_path)) or ''
         converted_filename = os.path.basename(first_path)
         fileData.setConvertedFileName(converted_filename)
         if folder != '':

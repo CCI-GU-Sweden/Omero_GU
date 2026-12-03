@@ -1,5 +1,8 @@
 import os
 import errno
+import tempfile
+import uuid
+from pathlib import PurePosixPath
 import shutil
 from typing import Callable, Optional
 from werkzeug.datastructures import FileStorage
@@ -34,30 +37,48 @@ class TempFileHandler:
         fileSizes = []
         fileNames = []
         logger.info("in startImport")
-        for file in files:
-            if file.filename is None:
-                raise GeneralError(None,f"Got file without filename! {file}")
-            
-            if not image_funcs.is_supported_format(file.filename):
-                raise ImageNotSupported(file.filename) 
-
-            result, filepath, filesize = self._store_temp_file(file, file.filename, username, temp_cb)
-            if not result:
-                raise GeneralError(None, "Unable to store temp file {file}")
-            
-            fileNames.append(file.filename)
-            filePaths.append(filepath)
-            fileSizes.append(filesize)
+        jobs_root = os.path.join(conf.UPLOAD_FOLDER, ".jobs")
+        try:
+            os.makedirs(jobs_root, exist_ok=True)
+            job_dir = tempfile.mkdtemp(prefix="upload-", dir=jobs_root)
+        except OSError as error:
+            if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+                raise OutOfDiskError(message="Temporary storage is full or over quota") from error
+            raise StagingError(message="Unable to create staging directory; check server logs") from error
+        try:
+            for file in files:
+                if file.filename is None:
+                    raise GeneralError(None,f"Got file without filename! {file}")
+                relative = PurePosixPath(file.filename.replace("\\", "/"))
+                if relative.is_absolute() or not relative.parts or any(part in ("..", ".") or ":" in part for part in relative.parts):
+                    raise GeneralError(file.filename, "Invalid upload path")
+                if not image_funcs.is_supported_format(file.filename):
+                    raise ImageNotSupported(file.filename)
+                target = os.path.normcase(os.path.join(job_dir, *relative.parts))
+                if target in {os.path.normcase(path) for path in filePaths}:
+                    raise GeneralError(file.filename, "Duplicate path in fileset")
+                result, filepath, filesize = self._store_temp_file(file, file.filename, username, temp_cb, job_dir)
+                if not result:
+                    raise GeneralError(None, "Unable to store temporary file")
+                fileNames.append(relative.as_posix())
+                filePaths.append(filepath)
+                fileSizes.append(filesize)
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
 
         fileData = FileData(fileNames)
         fileData.setUserName(username)
         fileData.setFileSizes(fileSizes)
         fileData.setTempFilePaths(filePaths)
+        fileData.staging_directory = job_dir
+        first_name = fileNames[0].replace("\\", "/") if fileNames else ""
+        fileData.upload_folder = os.path.basename(os.path.dirname(first_name)) or username
         
         return fileData
     
     
-    def _store_temp_file(self, file: FileStorage, filename: str, username: str, temp_cb: TempProgressCallback):
+    def _store_temp_file(self, file: FileStorage, filename: str, username: str, temp_cb: TempProgressCallback, job_dir: Optional[str] = None):
         
         def call_if_not_none(cb, fname, data):
             return cb(fname, data) if cb is not None else None
@@ -65,7 +86,13 @@ class TempFileHandler:
         file_path = ""
         partial_path = ""
         try:
-            file_path = self._create_user_temp_dir(filename, username)
+            if job_dir is None:
+                file_path = self._create_user_temp_dir(filename, username)
+            else:
+                relative = PurePosixPath(filename.replace("\\", "/"))
+                file_path = os.path.join(job_dir, *relative.parts)
+                os.makedirs(os.path.dirname(file_path), exist_ok=True)
+            partial_path = file_path + ".partial-" + uuid.uuid4().hex
             stream = file.stream
             if stream.seekable():
                 stream.seek(0)
@@ -76,15 +103,13 @@ class TempFileHandler:
             # Save file to temporary directory
             if file_size <= conf.MAX_SIZE_FULL_UPLOAD or not conf.USE_CHUNK_READ_ON_LARGE_FILES:
                 logger.debug(f"File {filename} is smaller than {conf.MAX_SIZE_FULL_UPLOAD / (1024 * 1024)} MB. Full upload will be used.")
-                partial_path = file_path
-                file.save(file_path) #one go save
+                file.save(partial_path)
                 call_if_not_none(temp_cb, filename, 100)
 
             else:        
                 logger.debug(f"File {filename} is larger than {conf.MAX_SIZE_FULL_UPLOAD / (1024 * 1024)} MB. Chunked upload will be used.")
                 tot = 0
-                partial_path = file_path
-                with open(file_path, 'wb') as f:
+                with open(partial_path, 'wb') as f:
                     while chunk := file.stream.read(conf.CHUNK_SIZE):
                         tot += len(chunk)
                         f.write(chunk)
@@ -96,7 +121,9 @@ class TempFileHandler:
 
             # Some request streams do not expose a reliable content length.
             # Always trust on-disk size after save to avoid zero-size metadata.
-            file_size = os.path.getsize(file_path)
+            file_size = os.path.getsize(partial_path)
+            os.replace(partial_path, file_path)
+            partial_path = ""
         except Exception as e:
             logger.error(f"Error in _store_temp_file: {type(e).__name__}: {e}")
             if isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
@@ -106,6 +133,13 @@ class TempFileHandler:
         return True, file_path, file_size
 
     def _remove_temp_files(self,fileData : FileData):
+        if fileData.staging_directory:
+            job_dir = os.path.realpath(fileData.staging_directory)
+            jobs_root = os.path.realpath(os.path.join(conf.UPLOAD_FOLDER, ".jobs"))
+            if os.path.dirname(job_dir) != jobs_root or not os.path.basename(job_dir).startswith("upload-"):
+                raise ValueError("Invalid upload staging directory")
+            shutil.rmtree(job_dir, ignore_errors=False)
+            return
         for f in fileData.getTempFilePaths():
             self.remove_temp_file_by_path(f)
         #     if os.path.exists(f):

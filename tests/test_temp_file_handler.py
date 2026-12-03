@@ -38,9 +38,10 @@ class TestTempFileHandler:
             fsize = os.path.getsize(czi_path)
             assert(fd.getFileSizes()[0] == fsize)
             assert(fd.getTotalFileSize() == fsize)
-            file_path = os.path.join(conf.UPLOAD_FOLDER + "/" + username, *os.path.split(czi_path))
+            file_path = fd.getMainFileTempPath()
             assert(fd.getBasePath() == os.path.dirname(file_path))
             assert(os.path.exists(file_path))
+            self.tfh._remove_temp_files(fd)
 
 
     def test_store_file_nok_file_format(self):
@@ -70,7 +71,7 @@ class TestTempFileHandler:
             with pytest.raises(expected) as excinfo:
                 self.tfh._store_temp_file(file, "image.czi", "user", None)
         assert excinfo.value.__cause__ is error
-        assert excinfo.value.filepath == path
+        assert excinfo.value.filepath.startswith(path + ".partial-")
         assert isinstance(excinfo.value, OutOfDiskError) == (expected is OutOfDiskError)
 
     def test_directory_creation_failure_is_not_reported_as_disk_full(self):
@@ -98,19 +99,12 @@ class TestTempFileHandler:
             assert str(excinfo.value) == f"Got file without filename! {czi_filestorage}"
     
             
-    def testf_create_user_temp_dir(self):
-        czi_path = 'tests/data/test_image.czi'
-        username = "ragnar"
-        file_path = self.get_temp_ul_path(username,czi_path)
-        
-        user_ul_folder = conf.UPLOAD_FOLDER + "/" + username
-        fp = os.path.join(user_ul_folder, *os.path.split(czi_path))
-        
-        assert(file_path == fp)
-        assert(os.path.isdir(os.path.dirname(file_path)))
- 
-    def get_temp_ul_path(self,username: str, file: str):
-        return os.path.join(conf.UPLOAD_FOLDER + "/" + username, *os.path.split(file))
+    def testf_create_user_temp_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(conf, "UPLOAD_FOLDER", str(tmp_path))
+        file_path = self.tfh._create_user_temp_dir("tests/data/test_image.czi", "ragnar")
+
+        assert os.path.normpath(file_path) == os.path.join(str(tmp_path), "ragnar", "tests", "data", "test_image.czi")
+        assert os.path.isdir(os.path.dirname(file_path))
     
     def test_remove_temp_files(self):
         czi_path = 'tests/data/test_image.czi'
@@ -123,7 +117,27 @@ class TestTempFileHandler:
             content_type='application/octet-stream')
             fd: FileData = self.tfh.check_and_store_tempfiles([czi_filestorage], username, None)
         
+            file_path = fd.getMainFileTempPath()
             self.tfh._remove_temp_files(fd)
-     
-            file_path = self.get_temp_ul_path(username,czi_path)
             assert(not os.path.exists(file_path))
+
+    def test_same_filename_uses_isolated_directories(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(conf, "UPLOAD_FOLDER", str(tmp_path))
+        first = FileStorage(stream=io.BytesIO(b"one"), filename="same.czi")
+        second = FileStorage(stream=io.BytesIO(b"two"), filename="same.czi")
+        a = self.tfh.check_and_store_tempfiles([first], "user", None)
+        b = self.tfh.check_and_store_tempfiles([second], "user", None)
+        assert a.getMainFileTempPath() != b.getMainFileTempPath()
+        assert open(a.getMainFileTempPath(), "rb").read() == b"one"
+        assert open(b.getMainFileTempPath(), "rb").read() == b"two"
+        self.tfh._remove_temp_files(a)
+        assert open(b.getMainFileTempPath(), "rb").read() == b"two"
+        self.tfh._remove_temp_files(b)
+
+    @pytest.mark.parametrize("name", ["../escape.czi", "/absolute.czi", "folder/../../escape.czi", "C:\\escape.czi"])
+    def test_staging_rejects_escaping_paths(self, tmp_path, monkeypatch, name):
+        monkeypatch.setattr(conf, "UPLOAD_FOLDER", str(tmp_path))
+        file = FileStorage(stream=io.BytesIO(b"image"), filename=name)
+        with pytest.raises(GeneralError):
+            self.tfh.check_and_store_tempfiles([file], "user", None)
+        assert list((tmp_path / ".jobs").iterdir()) == []

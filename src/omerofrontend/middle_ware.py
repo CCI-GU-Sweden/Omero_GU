@@ -33,7 +33,6 @@ class MiddleWare:
         self._store_tmp_file_mutex = Lock()
         self._future_filedata_mutex = Lock()
         self._db = database_handler
-        self._done_cb = None
 
     def import_files(self, files: list[FileStorage], tags, username: str, groupname: str, token: Optional[str], done_callback: DoneCallback = None) -> tuple[bool, str]:
     #def import_files(self, files: list[FileStorage], tags, token: str, done_callback: DoneCallback = None) -> tuple[bool, str]:
@@ -65,11 +64,10 @@ class MiddleWare:
                 ServerEventManager.send_error_event(error.filename, message)
                 return (False, message)
             
-        self._done_cb = done_callback
         submitted_at = perf_counter()
         future = self._executor.submit(self._timed_handle_image_imports, attempt_id, submitted_at, fileData, tags, username, groupname, token)
         self._safe_add_future_filedata_context(future, fileData)
-        future.add_done_callback(self._future_complete_callback)
+        future.add_done_callback(functools.partial(self._future_complete_callback, done_callback=done_callback))
         logger.debug("Future added to executor")
         return (True, "")
         
@@ -87,7 +85,7 @@ class MiddleWare:
             return self._future_filedata_context.pop(future, None)
             
 
-    def _future_complete_callback(self, future):
+    def _future_complete_callback(self, future, done_callback=None):
         
         logger.debug("*** *** *** *** *** *** *** *** *** ***")
         logger.debug("*** *** Future complete callback *** ***")
@@ -96,7 +94,15 @@ class MiddleWare:
 
         if future.cancelled(): 
             logger.info("Import Image was cancelled.")
-            #signal error to UI!
+            try:
+                if done_callback is not None:
+                    done_callback([], False)
+            finally:
+                if filedata:
+                    try:
+                        ServerEventManager.send_error_event(filedata.getMainFileName(), "Import cancelled")
+                    finally:
+                        self._remove_temp_files(filedata)
             return
 
         image_ids = []
@@ -143,16 +149,20 @@ class MiddleWare:
             logger.error(f"Error during import: {str(e)}, line: {traceback.format_exc()}")
 
         finally:
-            if self._done_cb is not None:
+            if done_callback is not None:
                 logger.debug(f"Calling done callback with image_ids: {image_ids}")
-                self._done_cb(image_ids, result)
+                try:
+                    done_callback(image_ids, result)
+                except Exception:
+                    logger.error(f"Import completion callback failed: {traceback.format_exc()}")
 
-            if not result and not duplicate:
-                filename = filedata.getMainFileName() if filedata else None
-                ServerEventManager.send_error_event(filename, err_msg)
-
-            logger.debug(f"Cleaning up file data context for file {filedata.getMainFileName()}") if filedata else None
-            self._remove_temp_files(filedata) if filedata else None
+            try:
+                if not result and not duplicate:
+                    filename = filedata.getMainFileName() if filedata else None
+                    ServerEventManager.send_error_event(filename, err_msg)
+            finally:
+                logger.debug(f"Cleaning up file data context for file {filedata.getMainFileName()}") if filedata else None
+                self._remove_temp_files(filedata) if filedata else None
     
     
     def _timed_handle_image_imports(self, attempt_id, submitted_at, fileData, tags, username, groupname, token):

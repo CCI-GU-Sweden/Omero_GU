@@ -192,6 +192,29 @@ class OmeroGetterCtx:
 
         return res
 
+    def get_map_annotations_for_pairs(self, pairs):
+        """Find the first visible matching annotation for each pair in one scan."""
+        remaining = set(pairs)
+        found = {}
+        if not remaining:
+            return found
+        annotations = self.get_map_annotations()
+        if annotations is None:
+            return found
+        for annotation in annotations:
+            if not isinstance(annotation, MapAnnotationWrapper):
+                continue
+            values = annotation.getValue()
+            if not values:
+                continue
+            pair = tuple(values[0])
+            if pair in remaining:
+                found[pair] = annotation
+                remaining.remove(pair)
+                if not remaining:
+                    break
+        return found
+
     def get_image_map_annotations(self, imageId):
         """
         Fetch all map annotations associated with a specific image.

@@ -26,18 +26,18 @@ class OmeroConnection:
         return self.conn
     
     def _connect_to_omero(self, hostname, port, token):
-        logger.info(f"Opening connection to OMERO with token: {token}, hostname: {hostname}")    
+        logger.info(f"Opening connection to OMERO, hostname: {hostname}")
         self.omero_token = token
 
         self.conn = BlitzGateway(host=hostname, port=port)
         is_connected = self.conn.connect(token)
     
         if not is_connected:
-            logger.warning(f"Failed to connect to OMERO with token: {token}")
+            logger.warning("Failed to connect to OMERO")
             raise ConnectionError("Failed to connect to OMERO")
 
     def _close_omero_connection(self,hardClose=False):
-        logger.info(f"Closing connection to OMERO with token: {self.omero_token}") if self.omero_token is not None else logger.info("Closing connection to OMERO without token")
+        logger.info("Closing connection to OMERO")
         if self.conn:
             self.conn.close(hard=hardClose)
 
