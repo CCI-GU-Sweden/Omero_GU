@@ -1,9 +1,12 @@
 import os
+import errno
+import io
+from unittest.mock import patch
 import pytest
 from omerofrontend.temp_file_handler import TempFileHandler
 from common.logger import logging
 from common import conf
-from omerofrontend.exceptions import ImageNotSupported, GeneralError
+from omerofrontend.exceptions import ImageNotSupported, GeneralError, OutOfDiskError, StagingError
 from werkzeug.datastructures import FileStorage
 from common.file_data import FileData
 
@@ -53,6 +56,30 @@ class TestTempFileHandler:
             with pytest.raises(ImageNotSupported) as excinfo:  
                 self.tfh.check_and_store_tempfiles([czi_filestorage], username, None)
             assert str(excinfo.value) == f"File type is not supported: {czi_path}"
+
+    @pytest.mark.parametrize("error, expected", [
+        (OSError(errno.ENOSPC, "no space"), OutOfDiskError),
+        (OSError(errno.EACCES, "permission denied"), StagingError),
+        (RuntimeError("event service failed"), StagingError),
+    ])
+    def test_staging_error_classification(self, tmp_path, error, expected):
+        file = FileStorage(stream=io.BytesIO(b"image"), filename="image.czi")
+        path = str(tmp_path / "image.czi")
+        with patch.object(self.tfh, "_create_user_temp_dir", return_value=path), \
+             patch.object(file, "save", side_effect=error):
+            with pytest.raises(expected) as excinfo:
+                self.tfh._store_temp_file(file, "image.czi", "user", None)
+        assert excinfo.value.__cause__ is error
+        assert excinfo.value.filepath == path
+        assert isinstance(excinfo.value, OutOfDiskError) == (expected is OutOfDiskError)
+
+    def test_directory_creation_failure_is_not_reported_as_disk_full(self):
+        file = FileStorage(stream=io.BytesIO(b"image"), filename="image.czi")
+        with patch.object(self.tfh, "_create_user_temp_dir", side_effect=PermissionError(errno.EACCES, "denied")):
+            with pytest.raises(StagingError) as excinfo:
+                self.tfh._store_temp_file(file, "image.czi", "user", None)
+        assert not isinstance(excinfo.value, OutOfDiskError)
+        assert excinfo.value.filepath == ""
 
 
     def test_store_file_nok_file_name(self):

@@ -1,4 +1,5 @@
 import os
+import errno
 import shutil
 from typing import Callable, Optional
 from werkzeug.datastructures import FileStorage
@@ -7,7 +8,7 @@ from common import conf
 from common.file_data import FileData
 from common import czi_pyramidizer
 from common import image_funcs
-from omerofrontend.exceptions import GeneralError, ImageNotSupported, OutOfDiskError
+from omerofrontend.exceptions import GeneralError, ImageNotSupported, OutOfDiskError, StagingError
 
 TempProgressCallback = Optional[Callable[[str, int], None]]  # Define a type for the progress callback
 
@@ -61,26 +62,28 @@ class TempFileHandler:
         def call_if_not_none(cb, fname, data):
             return cb(fname, data) if cb is not None else None
         
-        file_path = self._create_user_temp_dir(filename, username)
-
-        stream = file.stream
-        if stream.seekable():
-            stream.seek(0)
-        file_size = self._get_file_size(file)
-        if stream.seekable():
-            stream.seek(0)
-    
+        file_path = ""
+        partial_path = ""
         try:
+            file_path = self._create_user_temp_dir(filename, username)
+            stream = file.stream
+            if stream.seekable():
+                stream.seek(0)
+            file_size = self._get_file_size(file)
+            if stream.seekable():
+                stream.seek(0)
             call_if_not_none(temp_cb,filename,0)
             # Save file to temporary directory
             if file_size <= conf.MAX_SIZE_FULL_UPLOAD or not conf.USE_CHUNK_READ_ON_LARGE_FILES:
                 logger.debug(f"File {filename} is smaller than {conf.MAX_SIZE_FULL_UPLOAD / (1024 * 1024)} MB. Full upload will be used.")
+                partial_path = file_path
                 file.save(file_path) #one go save
                 call_if_not_none(temp_cb, filename, 100)
 
             else:        
                 logger.debug(f"File {filename} is larger than {conf.MAX_SIZE_FULL_UPLOAD / (1024 * 1024)} MB. Chunked upload will be used.")
                 tot = 0
+                partial_path = file_path
                 with open(file_path, 'wb') as f:
                     while chunk := file.stream.read(conf.CHUNK_SIZE):
                         tot += len(chunk)
@@ -95,8 +98,10 @@ class TempFileHandler:
             # Always trust on-disk size after save to avoid zero-size metadata.
             file_size = os.path.getsize(file_path)
         except Exception as e:
-            logger.error(f"Error in _store_temp_file:  {str(e)}")
-            raise OutOfDiskError(filename, file_path, "Out Of Disk on temp storage!")
+            logger.error(f"Error in _store_temp_file: {type(e).__name__}: {e}")
+            if isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+                raise OutOfDiskError(filename, partial_path, "Temporary storage is full or over quota") from e
+            raise StagingError(filename, partial_path, "Unable to stage file; check server logs") from e
     
         return True, file_path, file_size
 

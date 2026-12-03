@@ -15,7 +15,7 @@ from omerofrontend.temp_file_handler import TempFileHandler
 from omerofrontend.file_importer import FileImporter
 from common.file_data import FileData
 from omerofrontend.server_event_manager import ServerEventManager
-from omerofrontend.exceptions import ImageNotSupported, DuplicateFileExists, GeneralError, OmeroConnectionError, OutOfDiskError
+from omerofrontend.exceptions import ImageNotSupported, DuplicateFileExists, GeneralError, OmeroConnectionError, OutOfDiskError, StagingError
 from common.omero_connection import OmeroConnection
 from omerofrontend import database
 from omerofrontend.upload_timing import upload_attempt, stage, elapsed
@@ -53,12 +53,17 @@ class MiddleWare:
                 with upload_attempt(attempt_id), stage("staging"):
                     fileData = self._store_and_handle_temp_files(files, username)
                 logger.debug("done")
-            except OutOfDiskError as ode:
-                logger.error(f"Out of disk error while storing temp file {files[0].filename}: {str(ode)}")
-                self._temp_file_handler.remove_temp_file_by_path(ode.filepath)
-                ServerEventManager.send_error_event(files[0].filename,"Out of disk error while storing temp file")
-                
-                return (False, "Out of disk error while storing temp file")
+            except StagingError as error:
+                message = ("Temporary storage is full or over quota" if isinstance(error, OutOfDiskError)
+                           else "Unable to stage file; check server logs")
+                logger.error(f"Staging failed: {error}")
+                if error.filepath:
+                    try:
+                        self._temp_file_handler.remove_temp_file_by_path(error.filepath)
+                    except OSError as cleanup_error:
+                        logger.error(f"Unable to clean up failed staging file: {cleanup_error}")
+                ServerEventManager.send_error_event(error.filename, message)
+                return (False, message)
             
         self._done_cb = done_callback
         submitted_at = perf_counter()
