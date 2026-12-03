@@ -177,16 +177,19 @@ class FileUploader:
         self, meta_dict: dict[str, str], tags: dict[str, str]
     ):
         result_list = []
+        pairs = meta_dict.items() | tags.items()
+        map_pairs = [(k, v) for k, v in pairs if not (k == "Comment" and v is not None)]
+        with stage("map_annotation_lookup_batch"):
+            with OmeroGetterCtx(self._oConn) as ogc:
+                existing_maps = ogc.get_map_annotations_for_pairs(map_pairs)
 
-        for k, v in meta_dict.items() | tags.items():
+        for k, v in pairs:
             if k == "Comment" and v is not None:
                 ca = omero.model.CommentAnnotationI()  # type: ignore
                 ca.setTextValue(rstring(v))
                 result_list.append(ca)
                 continue
-            with stage("map_annotation_lookup"):
-                with OmeroGetterCtx(self._oConn) as ogc:
-                    map_ann = ogc.get_map_annotation(k, v)
+            map_ann = existing_maps.get((k, v))
             if map_ann is not None:
                 id = map_ann.getId()
                 logger.debug(f"Using existing map annotation for {k}: {id}")

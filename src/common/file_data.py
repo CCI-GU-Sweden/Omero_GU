@@ -14,6 +14,8 @@ class FileData:
         self.fileSizes: list[int] = []
         self.annotations: Optional[dict[str,str]] = None
         self.username: Optional[str] = None
+        self.staging_directory: Optional[str] = None
+        self.upload_folder: Optional[str] = None
         for f in fileBaseNames:
             basename = os.path.basename(os.path.normpath(f))
             self.originalFileNames.append(basename)
