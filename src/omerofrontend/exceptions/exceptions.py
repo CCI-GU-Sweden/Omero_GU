@@ -44,15 +44,20 @@ class ImportError(OmeroFrontendException):
     def __init__(self, filename=None, message="Import failed"):
         super().__init__(filename, message)
         
-class OutOfDiskError(OmeroFrontendException):
-    """Exception raised when temporary storage fails"""
-    def __init__(self, filename=None, filepath : str = "", message="No space left on disk!"):
+class StagingError(OmeroFrontendException):
+    """Exception raised when temporary storage fails."""
+    def __init__(self, filename=None, filepath: str = "", message="Unable to stage file"):
         super().__init__(filename, message)
-        self.filepath : str = filepath
-        
+        self.filepath = filepath
+
+
+class OutOfDiskError(StagingError):
+    """Exception raised when temporary storage is full or over quota."""
+    def __init__(self, filename=None, filepath : str = "", message="No space left on disk!"):
+        super().__init__(filename, filepath, message)
+
 class OmeroObjectNotFoundError(OmeroFrontendException):
     """Exception raised when object is not found in omero"""
     def __init__(self, filename=None, filepath : str = "", message="Object not found on OMERO server"):
         super().__init__(filename, message)
         self.filepath : str = filepath
-        

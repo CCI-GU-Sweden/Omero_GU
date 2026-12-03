@@ -261,6 +261,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     else if(!response.ok){
                         console.log("Server returned error status: " + response.status);
+                        let message = `Upload failed (HTTP ${response.status})`;
+                        try {
+                            const data = await response.json();
+                            message = data.status || data.error || message;
+                        } catch (_) {
+                            // Keep the generic message when the response is not JSON.
+                        }
+                        updateFileStatus(fileNames[0], FileStatus.ERROR, message);
                     }
                     else{
                         const data = await response.json();
