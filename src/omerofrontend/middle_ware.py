@@ -61,7 +61,7 @@ class MiddleWare:
                         self._temp_file_handler.remove_temp_file_by_path(error.filepath)
                     except OSError as cleanup_error:
                         logger.error(f"Unable to clean up failed staging file: {cleanup_error}")
-                ServerEventManager.send_error_event(error.filename or files[0].filename, message)
+                ServerEventManager.send_error_event(error.filename, message)
                 return (False, message)
             
         submitted_at = perf_counter()
