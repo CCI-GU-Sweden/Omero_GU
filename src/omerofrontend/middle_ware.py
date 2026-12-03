@@ -42,8 +42,6 @@ class MiddleWare:
             logger.error("No valid session token provided for import.")
             return (False, "No valid session token provided for import.")
 
-        conn: OmeroConnection = OmeroConnection(hostname=conf.OMERO_HOST, port=conf.OMERO_PORT, token=token)
-        
         attempt_id = uuid.uuid4().hex
         #TODO: error handling in this function
         with self._store_tmp_file_mutex:
@@ -64,7 +62,7 @@ class MiddleWare:
             
         self._done_cb = done_callback
         submitted_at = perf_counter()
-        future = self._executor.submit(self._timed_handle_image_imports, attempt_id, submitted_at, fileData, tags, username, groupname, conn)
+        future = self._executor.submit(self._timed_handle_image_imports, attempt_id, submitted_at, fileData, tags, username, groupname, token)
         self._safe_add_future_filedata_context(future, fileData)
         future.add_done_callback(self._future_complete_callback)
         logger.debug("Future added to executor")
@@ -152,10 +150,12 @@ class MiddleWare:
             self._remove_temp_files(filedata) if filedata else None
     
     
-    def _timed_handle_image_imports(self, attempt_id, submitted_at, fileData, tags, username, groupname, conn):
+    def _timed_handle_image_imports(self, attempt_id, submitted_at, fileData, tags, username, groupname, token):
         with upload_attempt(attempt_id):
             elapsed("queue_wait", submitted_at)
             with stage("worker_total"):
+                with stage("omero_connection"):
+                    conn = OmeroConnection(hostname=conf.OMERO_HOST, port=conf.OMERO_PORT, token=token)
                 return self._handle_image_imports(fileData, tags, username, groupname, conn)
 
     def _handle_image_imports(self, fileData: FileData, tags: dict, username: str, groupname: str, conn: OmeroConnection):
