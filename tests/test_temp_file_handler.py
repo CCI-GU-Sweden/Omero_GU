@@ -99,19 +99,12 @@ class TestTempFileHandler:
             assert str(excinfo.value) == f"Got file without filename! {czi_filestorage}"
     
             
-    def testf_create_user_temp_dir(self):
-        czi_path = 'tests/data/test_image.czi'
-        username = "ragnar"
-        file_path = self.get_temp_ul_path(username,czi_path)
-        
-        user_ul_folder = conf.UPLOAD_FOLDER + "/" + username
-        fp = os.path.join(user_ul_folder, *os.path.split(czi_path))
-        
-        assert(file_path == fp)
-        assert(os.path.isdir(os.path.dirname(file_path)))
- 
-    def get_temp_ul_path(self,username: str, file: str):
-        return os.path.join(conf.UPLOAD_FOLDER + "/" + username, *os.path.split(file))
+    def testf_create_user_temp_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(conf, "UPLOAD_FOLDER", str(tmp_path))
+        file_path = self.tfh._create_user_temp_dir("tests/data/test_image.czi", "ragnar")
+
+        assert os.path.normpath(file_path) == os.path.join(str(tmp_path), "ragnar", "tests", "data", "test_image.czi")
+        assert os.path.isdir(os.path.dirname(file_path))
     
     def test_remove_temp_files(self):
         czi_path = 'tests/data/test_image.czi'
