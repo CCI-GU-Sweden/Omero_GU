@@ -60,7 +60,7 @@ class TempFileHandler:
                 result, filepath, filesize = self._store_temp_file(file, file.filename, username, temp_cb, job_dir)
                 if not result:
                     raise GeneralError(None, "Unable to store temporary file")
-                fileNames.append(file.filename)
+                fileNames.append(relative.as_posix())
                 filePaths.append(filepath)
                 fileSizes.append(filesize)
         except Exception:
